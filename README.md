@@ -14,7 +14,7 @@ trace alone.
 | Span op | Name | Key attributes |
 | --- | --- | --- |
 | `gen_ai.invoke_agent` | `invoke_agent PR Queue Triage Agent` | input and output messages, system instructions, tool definitions, total tokens, steps, tool errors, time split between model and tools |
-| `gen_ai.chat` | `chat gemini-2.5-flash` | request and response model, input and output tokens, finish reason |
+| `gen_ai.chat` | `chat gemini-3.5-flash-lite` | request and response model, input and output tokens, finish reason |
 | `gen_ai.execute_tool` | `execute_tool get_pull_request_details` | arguments, result, error type and error status on failure |
 
 Model spans end before a tool runs, so tool time is never counted as model latency.

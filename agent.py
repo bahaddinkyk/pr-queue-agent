@@ -19,7 +19,7 @@ import sentry_sdk
 from tools import TOOL_FUNCTIONS, TOOL_SPECS, ToolError
 
 AGENT_NAME = "PR Queue Triage Agent"
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 MAX_STEPS = 8
 
 SYSTEM_PROMPT = (

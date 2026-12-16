@@ -7,6 +7,10 @@ on:
         description: "Space separated owner/name list to triage"
         default: "getsentry/sentry-python cli/cli"
         required: true
+      model:
+        description: "Gemini model id"
+        default: "gemini-3.5-flash-lite"
+        required: true
 
 permissions:
   contents: read
@@ -29,6 +33,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          GEMINI_MODEL: ${{ inputs.model }}
           SENTRY_ENVIRONMENT: demo
           SENTRY_RELEASE: ${{ github.sha }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
