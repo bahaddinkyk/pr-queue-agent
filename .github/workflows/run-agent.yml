@@ -37,9 +37,14 @@ jobs:
           SENTRY_ENVIRONMENT: demo
           SENTRY_RELEASE: ${{ github.sha }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOS: ${{ inputs.repos }}
         run: |
-          for repo in ${{ inputs.repos }}; do
+          # Keep going after a failed repository, but fail the job at the end so a
+          # broken run is never reported as green.
+          status=0
+          for repo in $REPOS; do
             echo "::group::$repo"
-            python agent.py "$repo" || echo "run failed for $repo"
+            python agent.py "$repo" || { echo "::error::agent run failed for $repo"; status=1; }
             echo "::endgroup::"
           done
+          exit $status

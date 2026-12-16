@@ -9,6 +9,10 @@ step per pull request. Every agent run, model call and tool call is traced with
 **Sentry Agent Tracing**, so a slow, expensive or wrong run can be debugged from the
 trace alone.
 
+Built for the Sentry Agent Tracing Challenge. The write-up, with the real traces
+(a retired model, 503 responses and a 2.8 minute stall) is on DEV:
+[Tracing a PR-triage agent with Sentry](https://dev.to/bahaddin_kayak_836ea7ba58/tracing-a-pr-triage-agent-with-sentry-a-retired-model-a-503-storm-and-a-28-minute-stall-46jf).
+
 ## What is traced
 
 | Span op | Name | Key attributes |
@@ -26,6 +30,9 @@ recover or explain what it could not read.
 The Gemini client uses a 30 second timeout and no hidden retries. The agent retries
 transient errors (HTTP 429/5xx and timeouts) itself, up to four attempts with backoff,
 and every attempt is its own `gen_ai.chat` span with an `attempt` number and error code.
+
+In the GitHub Actions workflow a failing repository does not stop the others, but the job
+ends red if any run failed, so a broken run cannot pass as a green one.
 
 ## Run it
 
