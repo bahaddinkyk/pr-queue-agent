@@ -122,6 +122,7 @@ def _short(value: Any, limit: int = 4000) -> str:
 class RunStats:
     steps: int = 0
     model_calls: int = 0
+    model_retries: int = 0
     tool_calls: int = 0
     tool_errors: int = 0
     input_tokens: int = 0
@@ -164,29 +165,56 @@ def run_tool(name: str, args: dict[str, Any], stats: RunStats) -> dict:
             stats.tool_seconds += time.perf_counter() - started
 
 
-def call_model(model: Model, history: list[Any], stats: RunStats, prompt_preview: str) -> ModelTurn:
-    """One model call inside a gen_ai.chat span. The span ends before any tool runs."""
+RETRYABLE_CODES = {429, 500, 502, 503, 504}
+MODEL_ATTEMPTS = 4
+
+
+def _retryable(exc: Exception) -> bool:
+    return getattr(exc, "code", None) in RETRYABLE_CODES
+
+
+def call_model(model: Model, history: list[Any], stats: RunStats, prompt_preview: str,
+               sleep=None) -> ModelTurn:
+    """One model call inside a gen_ai.chat span. The span ends before any tool runs.
+
+    A transient provider error (429/5xx) is retried with backoff. Every attempt gets its
+    own span, so a flaky provider shows up in the trace as red chat spans followed by a
+    green one instead of disappearing into a single slow call."""
     started = time.perf_counter()
-    with sentry_sdk.start_span(
-        name=f"chat {model.name}",
-        attributes={
-            "sentry.op": "gen_ai.chat",
-            "gen_ai.operation.name": "chat",
-            "gen_ai.request.model": model.name,
-            "gen_ai.provider.name": "gcp.gemini",
-            "gen_ai.agent.name": AGENT_NAME,
-            "gen_ai.input.messages": _jmsg("user", prompt_preview),
-        },
-    ) as span:
-        turn = model.generate(history)
-        span.set_attribute("gen_ai.response.model", turn.model)
-        if turn.response_id:
-            span.set_attribute("gen_ai.response.id", turn.response_id)
-        span.set_attribute("gen_ai.usage.input_tokens", turn.input_tokens)
-        span.set_attribute("gen_ai.usage.output_tokens", turn.output_tokens)
-        out = turn.text or _short(turn.tool_calls)
-        span.set_attribute("gen_ai.output.messages", _jmsg("assistant", out))
-        span.set_attribute("gen_ai.response.finish_reasons", json.dumps(["tool_calls" if turn.tool_calls else "stop"]))
+    for attempt in range(1, MODEL_ATTEMPTS + 1):
+        try:
+            with sentry_sdk.start_span(
+                name=f"chat {model.name}",
+                attributes={
+                    "sentry.op": "gen_ai.chat",
+                    "gen_ai.operation.name": "chat",
+                    "gen_ai.request.model": model.name,
+                    "gen_ai.provider.name": "gcp.gemini",
+                    "gen_ai.agent.name": AGENT_NAME,
+                    "gen_ai.input.messages": _jmsg("user", prompt_preview),
+                    "attempt": attempt,
+                },
+            ) as span:
+                try:
+                    turn = model.generate(history)
+                except Exception as exc:
+                    span.set_attribute("error.type", type(exc).__name__)
+                    span.set_attribute("error.code", int(getattr(exc, "code", 0) or 0))
+                    raise
+                span.set_attribute("gen_ai.response.model", turn.model)
+                if turn.response_id:
+                    span.set_attribute("gen_ai.response.id", turn.response_id)
+                span.set_attribute("gen_ai.usage.input_tokens", turn.input_tokens)
+                span.set_attribute("gen_ai.usage.output_tokens", turn.output_tokens)
+                out = turn.text or _short(turn.tool_calls)
+                span.set_attribute("gen_ai.output.messages", _jmsg("assistant", out))
+                span.set_attribute("gen_ai.response.finish_reasons", json.dumps(["tool_calls" if turn.tool_calls else "stop"]))
+            break
+        except Exception as exc:
+            stats.model_retries += 1
+            if attempt == MODEL_ATTEMPTS or not _retryable(exc):
+                raise
+            (sleep or time.sleep)(min(2 ** attempt, 20))
     stats.model_calls += 1
     stats.input_tokens += turn.input_tokens
     stats.output_tokens += turn.output_tokens
@@ -233,6 +261,7 @@ def triage(repo: str, model: Model, max_steps: int = MAX_STEPS) -> tuple[str, Ru
         agent_span.set_attribute("agent.steps", stats.steps)
         agent_span.set_attribute("agent.tool_calls", stats.tool_calls)
         agent_span.set_attribute("agent.tool_errors", stats.tool_errors)
+        agent_span.set_attribute("agent.model_retries", stats.model_retries)
         agent_span.set_attribute("agent.model_seconds", round(stats.model_seconds, 3))
         agent_span.set_attribute("agent.tool_seconds", round(stats.tool_seconds, 3))
     return report, stats
@@ -273,6 +302,7 @@ def main(argv: list[str] | None = None) -> int:
     print(report)
     print(
         f"\n[{stats.steps} steps, {stats.tool_calls} tool calls ({stats.tool_errors} errors), "
+        f"{stats.model_retries} model retries, "
         f"{stats.input_tokens} in / {stats.output_tokens} out tokens, "
         f"model {stats.model_seconds:.1f}s, tools {stats.tool_seconds:.1f}s, "
         f"sentry={'on' if traced else 'off'}]"

@@ -139,3 +139,52 @@ def test_step_limit_marks_agent_span_as_error(capture, monkeypatch):
     assert "step limit" in report
     root = next(s for s in capture.spans if attrs(s)["sentry.op"] == "gen_ai.invoke_agent")
     assert root["status"] == "error" and attrs(root)["error.type"] == "StepLimitReached"
+
+
+class FlakyModel(ScriptedModel):
+    """Fails with a provider 503 a given number of times before answering."""
+
+    def __init__(self, failures, turns, code=503):
+        super().__init__(turns)
+        self.failures = failures
+        self.code = code
+
+    def generate(self, history):
+        if self.failures > 0:
+            self.failures -= 1
+            exc = RuntimeError("503 UNAVAILABLE high demand")
+            exc.code = self.code
+            raise exc
+        return super().generate(history)
+
+
+def test_transient_provider_error_is_retried_with_one_span_per_attempt(capture, monkeypatch):
+    monkeypatch.setattr(agent.time, "sleep", lambda s: None)
+    model = FlakyModel(2, [turn(text="all clear")])
+    report, stats = agent.triage("a/b", model)
+    sentry_sdk.flush()
+
+    assert report == "all clear"
+    assert stats.model_retries == 2 and stats.model_calls == 1
+    chats = [s for s in capture.spans if attrs(s)["sentry.op"] == "gen_ai.chat"]
+    assert sorted(attrs(c)["attempt"] for c in chats) == [1, 2, 3]
+    failed = [c for c in chats if c["status"] == "error"]
+    assert len(failed) == 2 and all(attrs(c)["error.code"] == 503 for c in failed)
+    root = next(s for s in capture.spans if attrs(s)["sentry.op"] == "gen_ai.invoke_agent")
+    assert attrs(root)["agent.model_retries"] == 2
+
+
+def test_non_retryable_error_is_raised_immediately(capture, monkeypatch):
+    monkeypatch.setattr(agent.time, "sleep", lambda s: None)
+    model = FlakyModel(5, [turn(text="never reached")], code=404)
+    with pytest.raises(RuntimeError):
+        agent.triage("a/b", model)
+    assert model.failures == 4  # one attempt only
+
+
+def test_retries_give_up_after_the_limit(capture, monkeypatch):
+    monkeypatch.setattr(agent.time, "sleep", lambda s: None)
+    model = FlakyModel(99, [])
+    with pytest.raises(RuntimeError):
+        agent.triage("a/b", model)
+    assert model.failures == 99 - agent.MODEL_ATTEMPTS
