@@ -1,0 +1,40 @@
+name: Run the PR queue agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: "Space separated owner/name list to triage"
+        default: "getsentry/sentry-python cli/cli"
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Run the tests (no network, no secrets)
+        run: pip install pytest && python -m pytest -q tests
+      - name: Triage each repository
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          SENTRY_ENVIRONMENT: demo
+          SENTRY_RELEASE: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for repo in ${{ inputs.repos }}; do
+            echo "::group::$repo"
+            python agent.py "$repo" || echo "run failed for $repo"
+            echo "::endgroup::"
+          done
