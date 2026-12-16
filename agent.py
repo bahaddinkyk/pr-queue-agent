@@ -65,7 +65,16 @@ class GeminiModel:
 
         self.name = name
         self._types = types
-        self._client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+        # One attempt per HTTP request and a hard timeout: the agent's own retry loop (see
+        # call_model) is the only retry, so every attempt is visible as its own Sentry span
+        # and a stalled provider call can never hold a run for minutes.
+        self._client = genai.Client(
+            api_key=os.environ["GEMINI_API_KEY"],
+            http_options=types.HttpOptions(
+                timeout=int(os.environ.get("GEMINI_TIMEOUT_MS", "30000")),
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        )
         declarations = [types.FunctionDeclaration(**spec) for spec in TOOL_SPECS]
         self._config = types.GenerateContentConfig(
             system_instruction=SYSTEM_PROMPT,
@@ -170,7 +179,9 @@ MODEL_ATTEMPTS = 4
 
 
 def _retryable(exc: Exception) -> bool:
-    return getattr(exc, "code", None) in RETRYABLE_CODES
+    if getattr(exc, "code", None) in RETRYABLE_CODES:
+        return True
+    return "timeout" in type(exc).__name__.lower()  # httpx ReadTimeout and friends
 
 
 def call_model(model: Model, history: list[Any], stats: RunStats, prompt_preview: str,

@@ -188,3 +188,23 @@ def test_retries_give_up_after_the_limit(capture, monkeypatch):
     with pytest.raises(RuntimeError):
         agent.triage("a/b", model)
     assert model.failures == 99 - agent.MODEL_ATTEMPTS
+
+
+class ReadTimeout(Exception):
+    """Stand-in for httpx.ReadTimeout, which has no status code."""
+
+
+def test_provider_timeout_is_retried(capture, monkeypatch):
+    monkeypatch.setattr(agent.time, "sleep", lambda s: None)
+
+    class TimeoutThenOk(ScriptedModel):
+        calls = 0
+
+        def generate(self, history):
+            TimeoutThenOk.calls += 1
+            if TimeoutThenOk.calls == 1:
+                raise ReadTimeout("read operation timed out")
+            return super().generate(history)
+
+    report, stats = agent.triage("a/b", TimeoutThenOk([turn(text="ok")]))
+    assert report == "ok" and stats.model_retries == 1

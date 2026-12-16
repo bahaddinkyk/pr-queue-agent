@@ -21,6 +21,12 @@ Model spans end before a tool runs, so tool time is never counted as model laten
 Failed tools turn their span red and the error text goes back to the model, which can
 recover or explain what it could not read.
 
+## Failure handling
+
+The Gemini client uses a 30 second timeout and no hidden retries. The agent retries
+transient errors (HTTP 429/5xx and timeouts) itself, up to four attempts with backoff,
+and every attempt is its own `gen_ai.chat` span with an `attempt` number and error code.
+
 ## Run it
 
 ```bash
